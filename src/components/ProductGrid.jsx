@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { adjustQty } from '../lib/api';
+import { downloadStockNow } from '../lib/report';
 
 const GRADE_COLOR = {
   IND: '#818cf8', FOOD: '#34d399', COS: '#f472b6',
-  FEED: '#fb923c', AGRI: '#4ade80', BTL: '#22d3ee',
+  FEED: '#fb923c', AGRI: '#4ade80', BTL: '#22d3ee', PKG: '#fbbf24',
 };
 
 /** Urutan ukuran kecil → besar, BULK paling bawah (posisi SKU selalu konsisten) */
@@ -76,8 +77,9 @@ export default function ProductGrid({ products, loading, onRefresh, kind = 'chem
   const [search, setSearch] = useState('');
   const [grade, setGrade]   = useState('ALL');
   const [busyId, setBusyId] = useState(null);
+  const [exporting, setExporting] = useState(false);
 
-  const isBottle = kind === 'bottle';
+  const isBottle = kind !== 'chemical'; // kemasan & packing: tanpa filter grade
   const grades = ['ALL', 'IND', 'FOOD', 'COS', 'FEED', 'AGRI'];
 
   const filtered = useMemo(() => {
@@ -88,11 +90,18 @@ export default function ProductGrid({ products, loading, onRefresh, kind = 'chem
       .map(p => ({
         ...p,
         skus: [...p.skus]
-          .sort((a, b) => skuToGrams(a.sku_code) - skuToGrams(b.sku_code))
+          .sort((a, b) => skuToGrams(a.sku_code) - skuToGrams(b.sku_code) || a.sku_code.localeCompare(b.sku_code))
           .filter(s => !q || p.name.toLowerCase().includes(q) || s.sku_code.toLowerCase().includes(q)),
       }))
       .filter(p => !q || p.name.toLowerCase().includes(q) || p.skus.length > 0);
   }, [products, search, grade, kind, isBottle]);
+
+  const handleExport = async () => {
+    setExporting(true);
+    try { await downloadStockNow(products); }
+    catch (e) { alert('Gagal export: ' + e.message); }
+    finally { setExporting(false); }
+  };
 
   const handleChange = async (skuId, opts) => {
     setBusyId(skuId);
@@ -112,7 +121,7 @@ export default function ProductGrid({ products, loading, onRefresh, kind = 'chem
         <input
           className="search"
           type="text"
-          placeholder={isBottle ? '🔍  Cari botol...' : '🔍  Cari nama produk atau kode SKU...'}
+          placeholder={isBottle ? '🔍  Cari item atau kode SKU...' : '🔍  Cari nama produk atau kode SKU...'}
           value={search}
           onChange={e => setSearch(e.target.value)}
         />
@@ -130,18 +139,13 @@ export default function ProductGrid({ products, loading, onRefresh, kind = 'chem
             ))}
           </div>
         )}
-        <button className="btn-print" onClick={() => window.print()} title="Cetak daftar stock">
-          🖨️ Cetak
+        <button className="btn-print" onClick={handleExport} disabled={exporting} title="Unduh rekap stock sekarang (Excel)">
+          {exporting ? '⏳ Membuat...' : '📥 Export Excel'}
         </button>
       </div>
 
       {loading && <p className="muted">Memuat data stock...</p>}
       {!loading && filtered.length === 0 && <p className="muted">Tidak ada data yang cocok.</p>}
-
-      <div className="print-header">
-        <h2>{isBottle ? 'Laporan Stock Botol' : 'Laporan Stock Opname'} — Aba Mandiri Sejahtera Kimia</h2>
-        <p>Dicetak: {new Date().toLocaleString('id-ID')}</p>
-      </div>
 
       <div className="products-grid">
         {filtered.map(p => (
@@ -164,7 +168,6 @@ export default function ProductGrid({ products, loading, onRefresh, kind = 'chem
                 <div className="no-print">
                   <QtyCell sku={sku} onChange={handleChange} busy={busyId === sku.id} />
                 </div>
-                <span className="print-only qty-print">{Number(sku.qty ?? 0)}</span>
               </div>
             ))}
           </div>

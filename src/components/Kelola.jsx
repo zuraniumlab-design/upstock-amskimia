@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { addProduct, addSku } from '../lib/api';
+import HapusArsip from './HapusArsip';
 
 const GRADES = [
   ['IND', 'IND — Industrial'], ['FOOD', 'FOOD — Food Grade'], ['COS', 'COS — Cosmetic'],
-  ['FEED', 'FEED — Pakan'], ['AGRI', 'AGRI — Pertanian'], ['BTL', 'BTL — Botol / Kemasan'],
+  ['FEED', 'FEED — Pakan'], ['AGRI', 'AGRI — Pertanian'], ['BTL', 'BTL — Botol / Kemasan'], ['PKG', 'PKG — Perlengkapan Packing'],
 ];
 const QUICK_SIZES = ['100G', '250G', '500G', '1KG', '5KG', '20KG', '20L', 'BULK'];
 
@@ -65,6 +66,7 @@ export default function Kelola({ products, onRefresh }) {
 
   const chemicals = products.filter(p => (p.kind ?? 'chemical') === 'chemical');
   const bottles   = products.filter(p => p.kind === 'bottle');
+  const supplies  = products.filter(p => p.kind === 'supply');
 
   const fail = text => setMsg({ type: 'err', text });
 
@@ -113,7 +115,7 @@ export default function Kelola({ products, onRefresh }) {
       setSizeRaw(''); setCodeOverride(null); setInitQty('0');
     } catch (e) {
       fail(e.code === '23505'
-        ? `Kode SKU "${finalCode}" sudah ada. Ganti kodenya.`
+        ? `Kode SKU "${finalCode}" sudah dipakai (cek juga di tab Hapus / Arsip). Ganti kodenya.`
         : 'Gagal menambah SKU: ' + e.message);
     } finally {
       setSaving(false);
@@ -132,11 +134,16 @@ export default function Kelola({ products, onRefresh }) {
         <button className={mode === 'produk' ? 'active' : ''} onClick={() => { setMode('produk'); setMsg(null); }}>
           🧪 Produk Baru
         </button>
+        <button className={mode === 'hapus' ? 'active' : ''} onClick={() => { setMode('hapus'); setMsg(null); }}>
+          🗑️ Hapus / Arsip
+        </button>
       </div>
 
-      {msg && <div className={msg.type === 'ok' ? 'banner-success' : 'banner-error'}>{msg.text}</div>}
+      {msg && mode !== 'hapus' && <div className={msg.type === 'ok' ? 'banner-success' : 'banner-error'}>{msg.text}</div>}
 
-      {mode === 'sku' ? (
+      {mode === 'hapus' ? (
+        <HapusArsip products={products} onRefresh={onRefresh} />
+      ) : mode === 'sku' ? (
         <div className="form-grid">
           <label>
             Produk
@@ -146,8 +153,13 @@ export default function Kelola({ products, onRefresh }) {
                 {chemicals.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </optgroup>
               {bottles.length > 0 && (
-                <optgroup label="Botol">
+                <optgroup label="Kemasan (botol / toples)">
                   {bottles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </optgroup>
+              )}
+              {supplies.length > 0 && (
+                <optgroup label="Perlengkapan packing">
+                  {supplies.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </optgroup>
               )}
             </select>
@@ -199,9 +211,10 @@ export default function Kelola({ products, onRefresh }) {
         <div className="form-grid">
           <label>
             Jenis
-            <select value={pKind} onChange={e => { setPKind(e.target.value); setPGrade(e.target.value === 'bottle' ? 'BTL' : 'IND'); }}>
+            <select value={pKind} onChange={e => { setPKind(e.target.value); setPGrade(e.target.value === 'bottle' ? 'BTL' : e.target.value === 'supply' ? 'PKG' : 'IND'); }}>
               <option value="chemical">Produk Kimia</option>
-              <option value="bottle">Botol / Kemasan</option>
+              <option value="bottle">Kemasan (botol / toples)</option>
+              <option value="supply">Perlengkapan Packing (lakban, bubble wrap, dll.)</option>
             </select>
           </label>
           <label>
