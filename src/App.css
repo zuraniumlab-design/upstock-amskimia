@@ -673,3 +673,21 @@ code {
   .header-right { width: 100%; justify-content: space-between; }
   .actor-input { flex: 1; min-width: 0; width: auto; }
 }
+
+/* ═════════ V4 additions ═════════ */
+.report-wrap { display: flex; flex-direction: column; gap: 16px; }
+.report-wrap .panel { display: flex; flex-direction: column; gap: 12px; }
+.report-wrap h2 { margin-bottom: 0; }
+.report-wrap .hint-text { margin: 0; }
+
+.note-list { font-size: 0.8rem; color: var(--muted); padding-left: 18px; line-height: 1.8; }
+.note-list b { color: var(--text); }
+
+.btn-danger { background: #2d0f0f; border-color: var(--red); color: var(--red); font-weight: 600; }
+.btn-danger:hover:not(:disabled) { background: #451a1a; border-color: var(--red); }
+
+.archive-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: 8px 12px; font-size: 0.85rem;
+}

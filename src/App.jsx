@@ -5,15 +5,18 @@ import ResiInput   from './components/ResiInput';
 import BarangMasuk from './components/BarangMasuk';
 import Riwayat     from './components/Riwayat';
 import Kelola      from './components/Kelola';
+import Laporan     from './components/Laporan';
 import { fetchProducts } from './lib/api';
 import { getActor, setActor } from './lib/actor';
 
 const TABS = [
   { icon: '🧪', label: 'Stock Kimia'  },
-  { icon: '🍶', label: 'Botol'        },
+  { icon: '🍶', label: 'Kemasan'      },
+  { icon: '📦', label: 'Packing'      },
   { icon: '📝', label: 'Input Resi'   },
   { icon: '📥', label: 'Barang Masuk' },
   { icon: '📋', label: 'Riwayat'      },
+  { icon: '📊', label: 'Laporan'      },
   { icon: '🛠️', label: 'Kelola'       },
 ];
 
@@ -62,7 +65,7 @@ export default function App() {
           />
           <div className="header-stats">
             <div className="stat-chip"><span className="stat-num">{chemCount}</span><span className="stat-lbl">Produk</span></div>
-            <div className="stat-chip"><span className="stat-num">{bottleSkus}</span><span className="stat-lbl">Botol</span></div>
+            <div className="stat-chip"><span className="stat-num">{bottleSkus}</span><span className="stat-lbl">Kemasan</span></div>
             {emptyCount > 0 && (
               <div className="stat-chip warn"><span className="stat-num">{emptyCount}</span><span className="stat-lbl">Kosong ⚠️</span></div>
             )}
@@ -84,10 +87,12 @@ export default function App() {
       <main>
         {tab === 0 && <ProductGrid kind="chemical" products={products} loading={loading} onRefresh={refresh} />}
         {tab === 1 && <ProductGrid kind="bottle"   products={products} loading={loading} onRefresh={refresh} />}
-        {tab === 2 && <ResiInput onRefresh={refresh} />}
-        {tab === 3 && <BarangMasuk products={products} onRefresh={refresh} />}
-        {tab === 4 && <Riwayat />}
-        {tab === 5 && <Kelola products={products} onRefresh={refresh} />}
+        {tab === 2 && <ProductGrid kind="supply"   products={products} loading={loading} onRefresh={refresh} />}
+        {tab === 3 && <ResiInput onRefresh={refresh} />}
+        {tab === 4 && <BarangMasuk products={products} onRefresh={refresh} />}
+        {tab === 5 && <Riwayat />}
+        {tab === 6 && <Laporan />}
+        {tab === 7 && <Kelola products={products} onRefresh={refresh} />}
       </main>
     </div>
   );
