@@ -7,6 +7,8 @@ export async function fetchProducts() {
   const { data, error } = await supabase
     .from('products')
     .select('id, name, shortcode, grade, category, kind, skus(id, sku_code, label, qty, is_bulk)')
+    .eq('is_active', true)
+    .eq('skus.is_active', true)
     .order('name');
   if (error) throw error;
   return data;
@@ -15,8 +17,10 @@ export async function fetchProducts() {
 export async function findSku(skuCode) {
   const { data, error } = await supabase
     .from('skus')
-    .select('id, qty, sku_code, product_id')
+    .select('id, qty, sku_code, product_id, products!inner(is_active)')
     .eq('sku_code', skuCode.trim().toUpperCase())
+    .eq('is_active', true)
+    .eq('products.is_active', true)
     .maybeSingle();
   if (error) throw error;
   return data;
@@ -137,4 +141,76 @@ export async function addSku({ productId, skuCode, label, qty, isBulk }) {
     });
   }
   return data;
+}
+
+/* ───────── Hapus aman (arsip) ───────── */
+
+export async function setProductActive(productId, active) {
+  const { error } = await supabase.from('products').update({ is_active: active }).eq('id', productId);
+  if (error) throw error;
+}
+
+export async function setSkuActive(skuId, active) {
+  const { error } = await supabase.from('skus').update({ is_active: active }).eq('id', skuId);
+  if (error) throw error;
+}
+
+export async function fetchArchived() {
+  const [p, s] = await Promise.all([
+    supabase.from('products').select('id, name, grade, kind').eq('is_active', false).order('name'),
+    supabase.from('skus').select('id, sku_code, label, products(name, is_active)').eq('is_active', false).order('sku_code'),
+  ]);
+  if (p.error) throw p.error;
+  if (s.error) throw s.error;
+  // SKU di bawah produk yang diarsipkan ikut kembali saat produknya dipulihkan
+  return { products: p.data, skus: s.data.filter(x => x.products?.is_active) };
+}
+
+/* ───────── Laporan ───────── */
+
+export async function saveSnapshot(dateStr, rows) {
+  const { error } = await supabase.from('stock_snapshots').upsert(
+    { snapshot_date: dateStr, data: rows, saved_by: getActor(), created_at: new Date().toISOString() },
+    { onConflict: 'snapshot_date' }
+  );
+  if (error) throw error;
+  return rows.length;
+}
+
+export async function listSnapshots() {
+  const { data, error } = await supabase
+    .from('stock_snapshots')
+    .select('snapshot_date, saved_by, created_at')
+    .order('snapshot_date', { ascending: false })
+    .limit(90);
+  if (error) throw error;
+  return data;
+}
+
+export async function fetchSnapshot(dateStr) {
+  const { data, error } = await supabase
+    .from('stock_snapshots').select('data').eq('snapshot_date', dateStr).single();
+  if (error) throw error;
+  return data.data;
+}
+
+// Semua pergerakan KELUAR dalam rentang waktu (dipaginasi, batas server 1000 baris/permintaan)
+export async function fetchSalesMovements(fromISO, toISO) {
+  const PAGE = 1000;
+  const all = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from('stock_movements')
+      .select('id, qty, note, created_at, skus(sku_code, products(name, kind))')
+      .eq('type', 'out')
+      .gte('created_at', fromISO)
+      .lt('created_at', toISO)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw error;
+    all.push(...data);
+    if (data.length < PAGE) break;
+  }
+  return all;
 }
