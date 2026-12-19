@@ -129,7 +129,7 @@ export default function Kelola({ products, onRefresh }) {
   return (
     <div className="panel">
       <h2>🛠️ Kelola Produk & SKU</h2>
-      <p className="hint-text">Tambah produk atau ukuran baru langsung dari sini — tidak perlu buka Supabase lagi.</p>
+      <p className="hint-text">Tambah produk atau ukuran baru langsung dari sini saja, tanpa perlu akses database di supabase.</p>
 
       <div className="mode-toggle">
         <button className={mode === 'sku' ? 'active' : ''} onClick={() => { setMode('sku'); setMsg(null); }}>
