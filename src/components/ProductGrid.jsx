@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { adjustQty } from '../lib/api';
 import { downloadStockNow } from '../lib/report';
+import { parseBulk } from '../lib/sku';
 
 const GRADE_COLOR = {
   IND: '#818cf8', FOOD: '#34d399', COS: '#f472b6',
@@ -10,17 +11,28 @@ const GRADE_COLOR = {
 /** Urutan ukuran kecil → besar, BULK paling bawah (posisi SKU selalu konsisten) */
 function skuToGrams(skuCode) {
   if (!skuCode) return 0;
-  if (skuCode.endsWith('BULK')) return 9_999_999;
+  const bulk = parseBulk(skuCode);
+  if (bulk) return 9_000_000 + (bulk.kg ?? 999_999);
   const m = skuCode.match(/(\d+)(G|KG|ML|L)$/i);
   if (!m) return 0;
   const n = parseInt(m[1], 10);
   return ['KG', 'L'].includes(m[2].toUpperCase()) ? n * 1000 : n;
 }
 
+// Info kg aktual untuk SKU bulk: qty wadah × berat wadah
+function bulkInfo(sku) {
+  const b = parseBulk(sku.sku_code);
+  if (!b) return '';
+  if (!b.kg) return ' · ⚠️ berat belum diisi';
+  const total = Math.round(Number(sku.qty ?? 0) * b.kg * 1000) / 1000;
+  return ` · ${total.toLocaleString('id-ID')} kg`;
+}
+
 function QtyCell({ sku, onChange, busy }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const done = useRef(false); // cegah commit ganda (Enter + blur)
+  const dec = !!parseBulk(sku.sku_code); // hanya bulk boleh pecahan wadah
 
   const start = () => {
     done.current = false;
@@ -31,7 +43,7 @@ function QtyCell({ sku, onChange, busy }) {
     if (done.current) return;
     done.current = true;
     setEditing(false);
-    const n = parseInt(draft, 10);
+    const n = dec ? Math.round(parseFloat(draft) * 1000) / 1000 : parseInt(draft, 10);
     if (!Number.isNaN(n) && n >= 0 && n !== Number(sku.qty ?? 0)) {
       onChange(sku.id, { newQty: n });
     }
@@ -43,7 +55,8 @@ function QtyCell({ sku, onChange, busy }) {
       <input
         className="qty-input-edit"
         type="number"
-        inputMode="numeric"
+        inputMode="decimal"
+        step="any"
         min={0}
         value={draft}
         onChange={e => setDraft(e.target.value)}
@@ -163,7 +176,7 @@ export default function ProductGrid({ products, loading, onRefresh, kind = 'chem
               <div key={sku.id} className={`sku-row ${sku.is_bulk ? 'bulk-row' : ''}`}>
                 <div className="sku-info">
                   <span className="sku-code">{sku.sku_code}</span>
-                  <span className="sku-label">{sku.label}</span>
+                  <span className="sku-label">{sku.label}{bulkInfo(sku)}</span>
                 </div>
                 <div className="no-print">
                   <QtyCell sku={sku} onChange={handleChange} busy={busyId === sku.id} />

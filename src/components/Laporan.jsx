@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { fetchProducts, saveSnapshot, listSnapshots, fetchSnapshot, fetchSalesMovements } from '../lib/api';
 import {
   localDateStr, formatDateID, stockFileName, salesFileName,
-  stockRowsFromProducts, buildStockSheets, buildSalesSheets,
+  stockRowsFromProducts, buildStockSheets, buildSalesSheets, buildWaGuide,
   makeWorkbookBlob, downloadBlob, shareBlob, canShareFiles,
 } from '../lib/report';
 
@@ -22,6 +22,7 @@ export default function Laporan() {
   const [busy, setBusy]     = useState('');
   const [msg, setMsg]       = useState(null);
   const [warnings, setWarnings] = useState([]);
+  const [guide, setGuide] = useState('');
   const canShare = canShareFiles();
 
   const loadSnaps = () =>
@@ -81,6 +82,22 @@ export default function Laporan() {
     } finally { setBusy(''); }
   };
 
+  const doGuide = async () => {
+    setBusy('guide'); setMsg(null);
+    try {
+      const text = buildWaGuide(await fetchProducts());
+      setGuide(text);
+      try {
+        await navigator.clipboard.writeText(text);
+        setMsg({ type: 'ok', text: '✅ Panduan tersalin. Tempel di grup WA lalu pin.' });
+      } catch {
+        setMsg({ type: 'ok', text: 'Panduan siap — salin manual dari kotak di bawah.' });
+      }
+    } catch (e) {
+      setMsg({ type: 'err', text: 'Gagal membuat panduan: ' + e.message });
+    } finally { setBusy(''); }
+  };
+
   const today = localDateStr();
 
   return (
@@ -132,10 +149,21 @@ export default function Laporan() {
         </div>
         <ul className="note-list">
           <li>Dihitung dari transaksi <b>keluar</b> di Input Resi. Transfer bulk→retail dan koreksi manual tidak dihitung.</li>
-          <li>Qty × ukuran SKU = KG (4 × 250g = 1 KG). SKU <code>-BULK</code> dihitung 1:1 sesuai satuan bulknya.</li>
+          <li>Qty × ukuran SKU = KG (4 × 250g = 1 KG). SKU bulk <code>-BULK35KG</code> = 35 KG per wadah (qty = jumlah wadah).</li>
           <li>Tanggal mengikuti header WhatsApp (<code>[7/1, 1:41 PM]</code>), bukan jam saat disimpan.</li>
           <li>Produk di luar daftar template otomatis ditambahkan sebagai baris baru di bawah.</li>
         </ul>
+      </div>
+
+      <div className="panel">
+        <h2>📲 Panduan Caption untuk Karyawan (WA)</h2>
+        <p className="hint-text">Teks siap tempel ke grup WA: aturan caption + daftar SKU terbaru langsung dari database.</p>
+        <div className="row-actions">
+          <button className="btn-primary" onClick={doGuide} disabled={!!busy}>
+            {busy === 'guide' ? 'Membuat...' : '📋 Buat & salin panduan'}
+          </button>
+        </div>
+        {guide && <textarea readOnly rows={12} value={guide} onFocus={e => e.target.select()} />}
       </div>
     </div>
   );

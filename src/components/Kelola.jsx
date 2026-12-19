@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { addProduct, addSku } from '../lib/api';
 import HapusArsip from './HapusArsip';
+import BeratBulk from './BeratBulk';
 
 const GRADES = [
   ['IND', 'IND — Industrial'], ['FOOD', 'FOOD — Food Grade'], ['COS', 'COS — Cosmetic'],
   ['FEED', 'FEED — Pakan'], ['AGRI', 'AGRI — Pertanian'], ['BTL', 'BTL — Botol / Kemasan'], ['PKG', 'PKG — Perlengkapan Packing'],
 ];
-const QUICK_SIZES = ['100G', '250G', '500G', '1KG', '5KG', '20KG', '20L', 'BULK'];
+const QUICK_SIZES = ['100G', '250G', '500G', '1KG', '5KG', '20KG', '20L', 'BULK35KG', 'BULK50KG', 'BULK170KG'];
 
 function normSize(raw) {
   return raw
@@ -16,10 +17,13 @@ function normSize(raw) {
     .replace(/GRAM|GR\b/g, 'G')
     .replace(/LITER|LTR/g, 'L')
     .replace(/[.,]/g, 'P')
-    .replace(/[^A-Z0-9]/g, '');
+    .replace(/[^A-Z0-9]/g, '')
+    .replace(/^BULK(\d+)$/, 'BULK$1KG');
 }
 
 function labelFromSize(code, raw) {
+  const mb = code.match(/^BULK(\d+)KG$/);
+  if (mb) return `Bulk ${mb[1]} Kg`;
   if (code === 'BULK') return 'Bulk';
   const m = code.match(/^(\d+)(G|KG|ML|L)$/);
   if (m) {
@@ -62,7 +66,7 @@ export default function Kelola({ products, onRefresh }) {
   const sizeCode = normSize(sizeRaw);
   const autoCode = product && sizeCode ? `${derivePrefix(product)}-${sizeCode}` : '';
   const finalCode = (codeOverride ?? autoCode).toUpperCase();
-  const isBulk = sizeCode === 'BULK';
+  const isBulk = sizeCode.startsWith('BULK');
 
   const chemicals = products.filter(p => (p.kind ?? 'chemical') === 'chemical');
   const bottles   = products.filter(p => p.kind === 'bottle');
@@ -137,11 +141,16 @@ export default function Kelola({ products, onRefresh }) {
         <button className={mode === 'hapus' ? 'active' : ''} onClick={() => { setMode('hapus'); setMsg(null); }}>
           🗑️ Hapus / Arsip
         </button>
+        <button className={mode === 'bulk' ? 'active' : ''} onClick={() => { setMode('bulk'); setMsg(null); }}>
+          ⚖️ Berat Bulk
+        </button>
       </div>
 
-      {msg && mode !== 'hapus' && <div className={msg.type === 'ok' ? 'banner-success' : 'banner-error'}>{msg.text}</div>}
+      {msg && mode !== 'hapus' && mode !== 'bulk' && <div className={msg.type === 'ok' ? 'banner-success' : 'banner-error'}>{msg.text}</div>}
 
-      {mode === 'hapus' ? (
+      {mode === 'bulk' ? (
+        <BeratBulk products={products} onRefresh={onRefresh} />
+      ) : mode === 'hapus' ? (
         <HapusArsip products={products} onRefresh={onRefresh} />
       ) : mode === 'sku' ? (
         <div className="form-grid">
@@ -179,7 +188,7 @@ export default function Kelola({ products, onRefresh }) {
               type="text"
               value={sizeRaw}
               onChange={e => { setSizeRaw(e.target.value); setCodeOverride(null); }}
-              placeholder="contoh: 1kg, 500g, 20L, bulk"
+              placeholder="contoh: 1kg, 500g, 20L, bulk 35kg"
             />
           </label>
           <div className="chips">
