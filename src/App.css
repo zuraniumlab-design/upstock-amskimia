@@ -691,3 +691,19 @@ code {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius-md); padding: 8px 12px; font-size: 0.85rem;
 }
+
+/* ═════════ V6 additions ═════════ */
+.split-row { display: flex; gap: 8px; align-items: center; }
+.split-row select { flex: 2; min-width: 0; }
+.split-row input  { flex: 1; min-width: 0; }
+
+.bulk-row-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.bulk-row-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.bulk-row-edit { display: flex; gap: 8px; }
+.bulk-row-edit input { flex: 1; min-width: 0; }
+.check-label { flex-direction: row; align-items: center; gap: 8px; font-size: 0.78rem; }
+.check-label input { width: auto; }
