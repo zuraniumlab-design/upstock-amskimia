@@ -11,6 +11,9 @@ export const MONTHS_ID = [
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
+import { round3, sizeSuffix, parseBulk, skuToKg } from './sku.js';
+export { sizeSuffix, parseBulk, skuToKg };
+
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const DASH = '\u2013';                 // "–" = SKU ukuran ini tidak ada (sama dengan template)
 const KG_FMT = '#,##0.00" KG"';
@@ -41,21 +44,6 @@ const SIZE_COLS   = ['100G', '200G', '250G', '500G', '1KG', '5KG', '20KG'];
 const SIZE_LABELS = ['100 g', '200 g', '250 g', '500 g', '1 kg', '5 kg', '20 kg'];
 const SIZE_KG     = [0.1, 0.2, 0.25, 0.5, 1, 5, 20];
 
-export function sizeSuffix(skuCode) {
-  return String(skuCode).slice(String(skuCode).lastIndexOf('-') + 1).toUpperCase();
-}
-
-// Ukuran SKU → KG. BULK dihitung 1:1 (qty bulk sudah dalam satuan bulk). Tidak dikenali → null.
-export function skuToKg(skuCode) {
-  const s = sizeSuffix(skuCode);
-  if (s === 'BULK') return 1;
-  const m = s.match(/^(\d+)(?:P(\d+))?(G|KG|ML|L)$/);
-  if (!m) return null;
-  const n = parseFloat(m[2] ? `${m[1]}.${m[2]}` : m[1]);
-  return m[3] === 'KG' || m[3] === 'L' ? n : n / 1000;
-}
-
-const round3 = x => Math.round((x + Number.EPSILON) * 1000) / 1000;
 const byName = (a, b) => {
   const x = a.toLowerCase(), y = b.toLowerCase();
   return x < y ? -1 : x > y ? 1 : 0;
@@ -107,7 +95,7 @@ export function stockRowsFromProducts(products) {
 function stockSheet(products, dateStr) {
   const cells = [];
   cells.push(['A1', `Rekap Stock Opname AMS Kimia \u2014 ${formatDateID(dateStr)}`, 'stockTitle']);
-  ['No.', 'Produk', ...SIZE_LABELS, 'Total pcs', 'Total KG', 'Bulk']
+  ['No.', 'Produk', ...SIZE_LABELS, 'Total pcs', 'Total KG', 'Bulk', 'Rincian Bulk (wadah × kg)']
     .forEach((h, i) => cells.push([`${colL(i + 1)}3`, h, 'stockHead']));
 
   products.forEach((p, i) => {
@@ -122,13 +110,14 @@ function stockSheet(products, dateStr) {
     const kgFormula = SIZE_KG.map((w, j) => `N(${colL(3 + j)}${r})*${w}`).join('+');
     cells.push([`J${r}`, { f: `SUM(C${r}:I${r})`, r: pcs }, 'stockNum']);
     cells.push([`K${r}`, { f: kgFormula, r: round3(kg) }, 'stockNum']);
-    cells.push([`L${r}`, p.bulk, 'stockNum']);
+    cells.push([`L${r}`, round3(p.bulk), 'stockNum']);
+    cells.push([`M${r}`, p.bulkNotes.join('; ') || null, 'stockName']);
   });
 
   return {
     name: 'Rekap Stock',
-    widths: { A: 7, B: 32, C: 10, D: 10, E: 10, F: 10, G: 10, H: 10, I: 10, J: 12, K: 12, L: 10 },
-    merges: ['A1:L1'],
+    widths: { A: 7, B: 32, C: 10, D: 10, E: 10, F: 10, G: 10, H: 10, I: 10, J: 12, K: 12, L: 10, M: 28 },
+    merges: ['A1:M1'],
     freeze: { x: 2, y: 3 },
     cells,
   };
@@ -183,14 +172,18 @@ export function buildStockSheets(rows, dateStr) {
     if (r.kind === 'bottle' || r.kind === 'supply') { if (r.sku_code) extra[r.kind].push(r); continue; }
     let p = chem.get(r.product_name);
     if (!p) {
-      p = { name: r.product_name, sizes: Array(SIZE_COLS.length).fill(null), bulk: 0 };
+      p = { name: r.product_name, sizes: Array(SIZE_COLS.length).fill(null), bulk: 0, bulkNotes: [] };
       chem.set(r.product_name, p);
     }
     if (!r.sku_code) continue;
     const qty = Number(r.qty) || 0;
     const suf = sizeSuffix(r.sku_code);
     const idx = SIZE_COLS.indexOf(suf);
-    if (suf === 'BULK') p.bulk += qty;
+    const bulk = parseBulk(r.sku_code);
+    if (bulk) {
+      p.bulk += qty * (bulk.kg ?? 1);                 // wadah × kg/wadah (bulk lama: 1:1)
+      if (bulk.kg && qty > 0) p.bulkNotes.push(`${round3(qty)} × ${bulk.kg} kg`);
+    }
     else if (idx >= 0) p.sizes[idx] = (p.sizes[idx] ?? 0) + qty;
     else if (qty > 0) others.push({ product: r.product_name, sku: r.sku_code, label: r.label ?? '', qty });
   }
@@ -290,6 +283,7 @@ export function buildSalesSheets(movements, year, month) {
   const grid = new Map();
   const meta = { transactions: 0, totalKg: 0, skippedTransfer: 0, skippedBottle: 0 };
   const badSizes = new Set();
+  const legacyBulk = new Set();
 
   for (const m of movements) {
     if ((m.note ?? '').startsWith('Transfer')) { meta.skippedTransfer++; continue; } // bulk→retail bukan penjualan
@@ -298,6 +292,7 @@ export function buildSalesSheets(movements, year, month) {
     if (sku.products?.kind && sku.products.kind !== 'chemical') { meta.skippedBottle++; continue; } // kemasan/packing bukan penjualan
     const kg = skuToKg(sku.sku_code);
     if (kg === null) { badSizes.add(sku.sku_code); continue; }
+    if (parseBulk(sku.sku_code)?.kg === null) legacyBulk.add(sku.sku_code);
     const d = new Date(m.created_at);
     if (d.getFullYear() !== year || d.getMonth() + 1 !== month) continue;
 
@@ -333,6 +328,9 @@ export function buildSalesSheets(movements, year, month) {
   const warnings = [];
   if (badSizes.size) {
     warnings.push(`Dilewati karena ukuran SKU tidak terbaca: ${[...badSizes].join(', ')} (kode SKU harus berakhiran ukuran, mis. -1KG, -500G, -BULK).`);
+  }
+  if (legacyBulk.size) {
+    warnings.push(`SKU bulk tanpa berat dihitung 1 KG per unit: ${[...legacyBulk].join(', ')} — isi beratnya di Kelola → Berat Bulk.`);
   }
   return {
     sheets: [...built.map(b => b.sheet), rekapSheet],
@@ -418,4 +416,57 @@ export async function downloadStockNow(products) {
   const d = localDateStr();
   const { sheets } = buildStockSheets(stockRowsFromProducts(products), d);
   downloadBlob(await makeWorkbookBlob(sheets), stockFileName(d));
+}
+
+/* ═════════════ Panduan WA untuk karyawan ═════════════ */
+
+const KIND_TITLES = [['chemical', 'PRODUK KIMIA'], ['bottle', 'KEMASAN (BOTOL / TOPLES)'], ['supply', 'PERLENGKAPAN PACKING']];
+
+export function buildSkuListText(products) {
+  const out = [];
+  for (const [kind, title] of KIND_TITLES) {
+    const list = products.filter(p => (p.kind ?? 'chemical') === kind).sort((a, b) => byName(a.name, b.name));
+    if (!list.length) continue;
+    out.push('', `*${title}*`);
+    list.forEach((p, i) => {
+      const skus = [...p.skus].sort((a, b) =>
+        (skuToKg(a.sku_code) ?? 1e9) - (skuToKg(b.sku_code) ?? 1e9) || byName(a.sku_code, b.sku_code));
+      out.push(`${i + 1}. ${p.name}`);
+      out.push(skus.length ? `   ${skus.map(s => s.sku_code).join(', ')}` : '   (belum ada SKU)');
+    });
+  }
+  return out.join('\n').trim();
+}
+
+export function buildWaGuide(products) {
+  return [
+    '\ud83d\udccc *PANDUAN CAPTION RESI \u2014 AMS KIMIA*',
+    '',
+    'Setiap kirim label pesanan, WAJIB sertakan caption ini di bawah foto/file label:',
+    '',
+    '```Product: [nama produk]',
+    'SKU: [kode SKU dari daftar]',
+    'Qty: [jumlah, angka bulat]```',
+    '',
+    'Contoh:',
+    '```Product: White Oil',
+    'SKU: COS-WOIL-250G',
+    'Qty: 3```',
+    '',
+    'Lebih dari 1 produk \u2192 pisahkan dengan baris kosong.',
+    '',
+    '*ATURAN*',
+    '\u2705 Qty angka bulat (1, 2, 5) \u2014 bukan 0.5',
+    '\u2705 Kode SKU persis seperti daftar (huruf kapital)',
+    '\u2705 Caption dikirim bersamaan dengan label',
+    '\u274c Jangan singkat nama / ubah urutan baris / kirim label tanpa caption',
+    '',
+    '*KHUSUS BULK (pail / drum)*',
+    '\u2022 Angka di kode = berat 1 wadah. Contoh: IND-NA-BULK35KG = 1 pail isi 35 kg.',
+    '\u2022 Qty = JUMLAH WADAH, bukan kg. Jual 1 pail \u2192 Qty: 1 (sistem otomatis hitung 35 kg).',
+    '\u2022 Jual eceran (mis. 1 kg)? Pakai SKU ukuran kecil (IND-NA-1KG), BUKAN SKU bulk.',
+    '',
+    '*DAFTAR SKU*',
+    buildSkuListText(products),
+  ].join('\n');
 }

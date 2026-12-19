@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { getActor } from './actor';
+import { round3, planBulkSplit } from './sku';
 
 /* ───────── Baca data ───────── */
 
@@ -76,7 +77,7 @@ async function writeLog({ skuId, qty, type, note, before, after, timestamp }) {
 export async function recordMovement({ skuId, qty, type, note, timestamp }) {
   const before = await readQty(skuId);
   const delta  = type === 'out' ? -Math.abs(qty) : Math.abs(qty);
-  const after  = Math.max(0, before + delta);
+  const after  = Math.max(0, round3(before + delta));
   await commitQty(skuId, before, after);
   await writeLog({ skuId, qty: Math.abs(qty), type, note, before, after, timestamp });
   return after;
@@ -86,12 +87,12 @@ export async function recordMovement({ skuId, qty, type, note, timestamp }) {
 export async function adjustQty({ skuId, delta, newQty, note }) {
   const before = await readQty(skuId);
   const target = newQty !== undefined ? newQty : before + delta;
-  const after  = Math.max(0, Math.round(target));
+  const after  = Math.max(0, round3(target));   // 3 desimal: bulk boleh pecahan wadah
   if (after === before) return before;
   await commitQty(skuId, before, after);
   await writeLog({
     skuId,
-    qty: Math.abs(after - before),
+    qty: Math.abs(round3(after - before)),
     type: 'adjust',
     note: note ?? (newQty !== undefined
       ? 'Koreksi manual (ketik angka)'
@@ -213,4 +214,66 @@ export async function fetchSalesMovements(fromISO, toISO) {
     if (data.length < PAGE) break;
   }
   return all;
+}
+
+/* ───────── Bulk: berat wadah & pecah ke retail ───────── */
+
+// Ubah SKU bulk menjadi berbobot: IND-NA-BULK → IND-NA-BULK35KG (+label). Kode bulk lama = satuan tak jelas,
+// jadi stoknya di-reset ke 0 (angka lama tetap ada di Riwayat) kecuali keepQty.
+export async function setBulkWeight({ skuId, kg, keepQty }) {
+  const w = Math.round(Number(kg));
+  if (!(w > 0)) throw new Error('Berat wadah harus angka bulat > 0 (kg).');
+  const { data: sku, error } = await supabase.from('skus').select('id, sku_code, qty').eq('id', skuId).single();
+  if (error) throw error;
+  const m = sku.sku_code.match(/^(.*-)BULK(\d+KG)?$/);
+  if (!m) throw new Error('Ini bukan SKU bulk.');
+  const legacy = !m[2];
+  const newCode = `${m[1]}BULK${w}KG`;
+
+  if (newCode !== sku.sku_code) {
+    const { data: clash, error: e1 } = await supabase.from('skus').select('id').eq('sku_code', newCode).maybeSingle();
+    if (e1) throw e1;
+    if (clash) throw new Error(`Kode ${newCode} sudah dipakai SKU lain (cek juga Arsip).`);
+  }
+  const { error: e2 } = await supabase.from('skus')
+    .update({ sku_code: newCode, label: `Bulk ${w} Kg`, is_bulk: true }).eq('id', skuId);
+  if (e2) throw e2;
+
+  if (legacy && !keepQty && Number(sku.qty) !== 0) {
+    await adjustQty({
+      skuId, newQty: 0,
+      note: `Migrasi bulk: satuan jadi JUMLAH WADAH (${w} kg/wadah). Stok lama ${round3(Number(sku.qty))} harus dihitung ulang.`,
+    });
+  }
+  return newCode;
+}
+
+// Pecah N wadah bulk → beberapa SKU retail. Kg hasil tidak boleh melebihi isi wadah.
+export async function splitBulk({ bulkSkuId, containers, items, note }) {
+  const ids = [bulkSkuId, ...items.map(i => i.skuId)];
+  const { data: rows, error } = await supabase
+    .from('skus').select('id, sku_code, qty, product_id, is_active').in('id', ids);
+  if (error) throw error;
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const bulk = byId.get(bulkSkuId);
+  if (!bulk || !bulk.is_active) throw new Error('SKU bulk tidak ditemukan / sudah diarsipkan.');
+
+  const plan = planBulkSplit({
+    bulk, containers,
+    items: items.map(i => {
+      const r = byId.get(i.skuId);
+      if (!r || !r.is_active) throw new Error('Ada SKU retail yang tidak ditemukan / diarsipkan.');
+      return { skuId: i.skuId, sku_code: r.sku_code, product_id: r.product_id, qty: i.qty };
+    }),
+  });
+
+  const parts = plan.lines.map(l => `${l.qty}\u00d7${l.sku_code}`).join(', ');
+  await recordMovement({
+    skuId: bulkSkuId, qty: plan.containers, type: 'out',
+    note: `Transfer ke retail: pecah ${plan.containers} wadah ${bulk.sku_code} \u2192 ${parts} (sisa/susut ${plan.loss} kg)${note ? ' \u00b7 ' + note : ''}`,
+  });
+  for (const l of plan.lines) {
+    await recordMovement({ skuId: l.skuId, qty: l.qty, type: 'in', note: `Transfer dari bulk: ${bulk.sku_code}` });
+  }
+  return plan;
 }
