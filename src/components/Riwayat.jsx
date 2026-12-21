@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { fetchMovements } from '../lib/api';
+import { IconHistory, IconRefresh, IconSearch, IconAlert } from './Icons';
 
 const FILTERS = [
-  ['all', 'Semua'],
-  ['out', 'Keluar (Penjualan)'],
+  ['all', 'Semua Tipe'],
+  ['out', 'Keluar (Penjualan / Pecah)'],
   ['in', 'Masuk (Restock)'],
-  ['adjust', 'Koreksi Manual (+/−)'],
+  ['adjust', 'Koreksi Manual'],
 ];
 
-// Perubahan stok sebenarnya (pakai before/after kalau ada)
 function change(l) {
   if (l.qty_before != null && l.qty_after != null) return Number(l.qty_after) - Number(l.qty_before);
   if (l.type === 'out') return -Number(l.qty);
@@ -17,9 +17,9 @@ function change(l) {
 }
 
 const PILL = {
-  out:    ['pill-out', '↑ Keluar'],
-  in:     ['pill-in', '↓ Masuk'],
-  adjust: ['pill-adjust', '✎ Koreksi'],
+  out:    ['pill-out', 'Keluar'],
+  in:     ['pill-in', 'Masuk'],
+  adjust: ['pill-adjust', 'Koreksi'],
 };
 
 export default function Riwayat() {
@@ -31,7 +31,7 @@ export default function Riwayat() {
 
   const load = () => {
     setBusy(true); setError('');
-    fetchMovements()
+    fetchMovements(200)
       .then(setLogs)
       .catch(e => setError(e.message))
       .finally(() => setBusy(false));
@@ -44,7 +44,8 @@ export default function Riwayat() {
     .filter(l => !q ||
       (l.skus?.sku_code ?? '').toLowerCase().includes(q) ||
       (l.skus?.products?.name ?? '').toLowerCase().includes(q) ||
-      (l.actor ?? '').toLowerCase().includes(q));
+      (l.actor ?? '').toLowerCase().includes(q) ||
+      (l.note ?? '').toLowerCase().includes(q));
 
   const fmt = iso => new Date(iso).toLocaleString('id-ID', {
     day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -53,29 +54,34 @@ export default function Riwayat() {
   return (
     <div className="panel">
       <div className="panel-topbar">
-        <h2>📋 Riwayat Pergerakan Stock</h2>
+        <h2><IconHistory size={18} /> Riwayat Pergerakan Stok</h2>
         <div className="row-actions" style={{ margin: 0 }}>
           <select value={filter} onChange={e => setFilter(e.target.value)} style={{ width: 'auto' }}>
             {FILTERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
-          <button onClick={load}>🔄 Refresh</button>
+          <button type="button" onClick={load}><IconRefresh size={14} /> Refresh</button>
         </div>
       </div>
 
-      <input
-        type="text"
-        value={search}
-        onChange={e => setSearch(e.target.value)}
-        placeholder="🔍  Cari produk, SKU, atau nama operator..."
-        style={{ marginBottom: 14 }}
-      />
+      <div className="search-wrap" style={{ marginBottom: 14 }}>
+        <IconSearch size={15} className="search-ico" />
+        <input
+          className="search"
+          type="text"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder="Cari produk, kode SKU, operator, atau catatan..."
+        />
+      </div>
 
-      {error && <div className="banner-error">Gagal memuat riwayat: {error}</div>}
-      {busy && <p className="muted">Memuat log...</p>}
-      {!busy && !error && displayed.length === 0 && <p className="muted">Belum ada data.</p>}
+      {error && (
+        <div className="banner-error"><IconAlert size={16} /><span>Gagal memuat riwayat: {error}</span></div>
+      )}
+      {busy && <p className="muted">Memuat riwayat...</p>}
+      {!busy && !error && displayed.length === 0 && <p className="muted">Belum ada data riwayat.</p>}
 
       {!busy && displayed.length > 0 && (
-        <div style={{ overflowX: 'auto' }}>
+        <div className="table-scroll">
           <table>
             <thead>
               <tr>
@@ -85,7 +91,7 @@ export default function Riwayat() {
                 <th style={{ textAlign: 'center' }}>Perubahan</th>
                 <th style={{ textAlign: 'center' }}>Stok</th>
                 <th>Tipe</th>
-                <th>Oleh</th>
+                <th>Operator</th>
                 <th>Catatan</th>
               </tr>
             </thead>
@@ -95,20 +101,19 @@ export default function Riwayat() {
                 const [cls, label] = PILL[l.type] ?? ['', l.type];
                 return (
                   <tr key={l.id}>
-                    <td style={{ whiteSpace: 'nowrap', fontSize: '0.8rem' }}>{fmt(l.created_at)}</td>
-                    <td>{l.skus?.products?.name ?? '—'}</td>
-                    <td><code>{l.skus?.sku_code ?? '—'}</code></td>
-                    <td style={{ textAlign: 'center', fontWeight: 700 }}
-                        className={d == null ? '' : d < 0 ? 'delta-neg' : 'delta-pos'}>
+                    <td className="meta-cell">{fmt(l.created_at)}</td>
+                    <td className="cell-strong">{l.skus?.products?.name ?? '-'}</td>
+                    <td><code>{l.skus?.sku_code ?? '-'}</code></td>
+                    <td className={`num-cell ${d == null ? '' : d < 0 ? 'delta-neg' : 'delta-pos'}`}>
                       {d == null ? l.qty : d > 0 ? `+${d}` : d}
                     </td>
-                    <td style={{ textAlign: 'center', whiteSpace: 'nowrap', fontSize: '0.8rem' }}>
+                    <td className="meta-cell" style={{ textAlign: 'center' }}>
                       {l.qty_before != null && l.qty_after != null
-                        ? `${Number(l.qty_before)} → ${Number(l.qty_after)}` : '—'}
+                        ? `${Number(l.qty_before)} -> ${Number(l.qty_after)}` : '-'}
                     </td>
                     <td><span className={cls}>{label}</span></td>
-                    <td style={{ fontSize: '0.8rem' }}>{l.actor ?? '—'}</td>
-                    <td style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>{l.note ?? '—'}</td>
+                    <td className="meta-cell">{l.actor ?? '-'}</td>
+                    <td className="note-cell">{l.note ?? '-'}</td>
                   </tr>
                 );
               })}
