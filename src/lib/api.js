@@ -1,13 +1,13 @@
 import { supabase } from './supabase';
 import { getActor } from './actor';
-import { round3, planBulkSplit } from './sku';
+import { round3, parseBulk, bulkWeight, simplifyBulkCode, planBulkSplit } from './sku';
 
 /* ───────── Baca data ───────── */
 
 export async function fetchProducts() {
   const { data, error } = await supabase
     .from('products')
-    .select('id, name, shortcode, grade, category, kind, skus(id, sku_code, label, qty, is_bulk)')
+    .select('id, name, shortcode, grade, category, kind, skus(id, sku_code, label, qty, open_kg, bulk_kg, is_bulk, needs_review)')
     .eq('is_active', true)
     .eq('skus.is_active', true)
     .order('name');
@@ -16,25 +16,64 @@ export async function fetchProducts() {
 }
 
 export async function findSku(skuCode) {
+  const code = skuCode.trim().toUpperCase();
   const { data, error } = await supabase
     .from('skus')
-    .select('id, qty, sku_code, product_id, products!inner(is_active)')
-    .eq('sku_code', skuCode.trim().toUpperCase())
+    .select('id, qty, open_kg, bulk_kg, is_bulk, needs_review, sku_code, product_id, products!inner(id, name, grade, kind, is_active)')
+    .eq('sku_code', code)
     .eq('is_active', true)
     .eq('products.is_active', true)
     .maybeSingle();
   if (error) throw error;
+  if (data) return data;
+
+  // Fallback halus untuk kode bulk lama (mis. IND-NA-BULK35KG -> IND-NA-BULK)
+  const simple = simplifyBulkCode(code);
+  if (simple !== code) {
+    const { data: d2, error: e2 } = await supabase
+      .from('skus')
+      .select('id, qty, open_kg, bulk_kg, is_bulk, needs_review, sku_code, product_id, products!inner(id, name, grade, kind, is_active)')
+      .eq('sku_code', simple)
+      .eq('is_active', true)
+      .eq('products.is_active', true)
+      .maybeSingle();
+    if (e2) throw e2;
+    return d2;
+  }
+  return null;
+}
+
+export async function fetchMovements(limit = 200) {
+  const { data, error } = await supabase
+    .from('stock_movements')
+    .select('id, qty, type, note, created_at, qty_before, qty_after, actor, skus(sku_code, bulk_kg, is_bulk, products(name, kind))')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw error;
   return data;
 }
 
-export async function fetchMovements() {
-  const { data, error } = await supabase
-    .from('stock_movements')
-    .select('id, qty, type, note, created_at, qty_before, qty_after, actor, skus(sku_code, products(name, kind))')
-    .order('created_at', { ascending: false })
-    .limit(200);
-  if (error) throw error;
-  return data;
+/**
+ * Ambil seluruh pergerakan stok (in, out, adjust) dalam rentang waktu tertentu.
+ * Dipakai oleh Gambar Rekap Harian (PNG) & Catatan Mutasi Harian pada Excel Stock Opname.
+ */
+export async function fetchMovementsRange(fromISO, toISO) {
+  const PAGE = 1000;
+  const all = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from('stock_movements')
+      .select('id, qty, type, note, created_at, qty_before, qty_after, actor, skus(sku_code, label, bulk_kg, is_bulk, products(id, name, kind))')
+      .gte('created_at', fromISO)
+      .lt('created_at', toISO)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw error;
+    all.push(...data);
+    if (data.length < PAGE) break;
+  }
+  return all;
 }
 
 /* ───────── Helper internal ───────── */
@@ -45,8 +84,6 @@ async function readQty(skuId) {
   return Number(data.qty ?? 0);
 }
 
-// Update qty hanya jika qty di DB masih sama seperti yang tadi dibaca.
-// Kalau orang lain mengubahnya di antara itu, update ditolak (anti-selisih).
 async function commitQty(skuId, before, after) {
   const { data, error } = await supabase
     .from('skus')
@@ -71,23 +108,24 @@ async function writeLog({ skuId, qty, type, note, before, after, timestamp }) {
   if (error) throw new Error('Stok sudah berubah tapi gagal mencatat riwayat: ' + error.message);
 }
 
-/* ───────── Pergerakan stock ───────── */
+/* ───────── Pergerakan stock (Retail & Bulk TERPISAH) ───────── */
 
-// Penjualan (out) / barang masuk (in). Dipakai Input Resi & Barang Masuk.
 export async function recordMovement({ skuId, qty, type, note, timestamp }) {
   const before = await readQty(skuId);
-  const delta  = type === 'out' ? -Math.abs(qty) : Math.abs(qty);
+  const absQty = Math.abs(Number(qty));
+  const delta  = type === 'out' ? -absQty : absQty;
   const after  = Math.max(0, round3(before + delta));
+  const shortfall = type === 'out' ? Math.max(0, round3(absQty - before)) : 0;
+
   await commitQty(skuId, before, after);
-  await writeLog({ skuId, qty: Math.abs(qty), type, note, before, after, timestamp });
-  return after;
+  await writeLog({ skuId, qty: absQty, type, note, before, after, timestamp });
+  return { before, after, shortfall };
 }
 
-// Koreksi manual dari tombol +/- (delta) atau ketik angka (newQty). Selalu tercatat.
 export async function adjustQty({ skuId, delta, newQty, note }) {
   const before = await readQty(skuId);
   const target = newQty !== undefined ? newQty : before + delta;
-  const after  = Math.max(0, round3(target));   // 3 desimal: bulk boleh pecahan wadah
+  const after  = Math.max(0, round3(target));
   if (after === before) return before;
   await commitQty(skuId, before, after);
   await writeLog({
@@ -106,16 +144,70 @@ export async function addBarangMasuk({ skuId, qty, note }) {
   return recordMovement({ skuId, qty, type: 'in', note });
 }
 
-export async function transferBulkToRetail({ bulkSkuId, retailSkuId, qty, note }) {
-  const bulkQty = await readQty(bulkSkuId);
-  if (Math.abs(qty) > bulkQty) {
-    throw new Error(`Stok bulk tidak cukup (tersisa ${bulkQty}, diminta ${qty}).`);
+/* ───────── Auto-create SKU & review ───────── */
+
+export async function createAutoSku({ productId, skuCode, label }) {
+  const code = skuCode.trim().toUpperCase();
+
+  const { data: existing, error: eCheck } = await supabase
+    .from('skus')
+    .select('id, qty, open_kg, bulk_kg, is_bulk, is_active, needs_review, sku_code, product_id, products!inner(id, name, grade, kind, is_active)')
+    .eq('sku_code', code)
+    .maybeSingle();
+  if (eCheck) throw eCheck;
+
+  if (existing) {
+    if (existing.product_id !== productId) {
+      throw new Error(`Kode SKU "${code}" sudah terdaftar di produk lain (${existing.products?.name ?? existing.product_id}).`);
+    }
+    if (!existing.is_active) {
+      const { error: eRevive } = await supabase
+        .from('skus')
+        .update({ is_active: true, needs_review: true, label })
+        .eq('id', existing.id);
+      if (eRevive) throw eRevive;
+      await writeLog({
+        skuId: existing.id, qty: 0, type: 'adjust',
+        note: 'SKU dipulihkan otomatis dari resi (perlu dicek ulang)',
+        before: Number(existing.qty ?? 0), after: Number(existing.qty ?? 0),
+      });
+    }
+    return { ...existing, is_active: true, needs_review: true };
   }
-  await recordMovement({ skuId: bulkSkuId,   qty, type: 'out', note: `Transfer ke retail: ${note}` });
-  await recordMovement({ skuId: retailSkuId, qty, type: 'in',  note: `Transfer dari bulk: ${note}` });
+
+  const { data: inserted, error: eIns } = await supabase
+    .from('skus')
+    .insert({
+      product_id: productId,
+      sku_code: code,
+      label,
+      qty: 0,
+      is_bulk: false,
+      is_active: true,
+      needs_review: true,
+    })
+    .select('id, qty, open_kg, bulk_kg, is_bulk, needs_review, sku_code, product_id, products!inner(id, name, grade, kind, is_active)')
+    .single();
+  if (eIns) throw eIns;
+
+  await writeLog({
+    skuId: inserted.id, qty: 0, type: 'adjust',
+    note: 'SKU baru dibuat otomatis dari resi (perlu dicek ulang)',
+    before: 0, after: 0,
+  });
+
+  return inserted;
 }
 
-/* ───────── Kelola produk & SKU dari web ───────── */
+export async function markSkuReviewed(skuId) {
+  const { error } = await supabase
+    .from('skus')
+    .update({ needs_review: false })
+    .eq('id', skuId);
+  if (error) throw error;
+}
+
+/* ───────── Kelola produk, grade & SKU ───────── */
 
 export async function addProduct({ name, shortcode, grade, category, kind }) {
   const { data, error } = await supabase
@@ -127,10 +219,21 @@ export async function addProduct({ name, shortcode, grade, category, kind }) {
   return data;
 }
 
-export async function addSku({ productId, skuCode, label, qty, isBulk }) {
+export async function addSku({ productId, skuCode, label, qty, isBulk, bulkKg = null, needsReview = false }) {
+  const row = {
+    product_id: productId,
+    sku_code: skuCode,
+    label,
+    qty,
+    is_bulk: !!isBulk,
+    needs_review: !!needsReview,
+  };
+  if (isBulk && Number(bulkKg) > 0) {
+    row.bulk_kg = round3(Number(bulkKg));
+  }
   const { data, error } = await supabase
     .from('skus')
-    .insert({ product_id: productId, sku_code: skuCode, label, qty, is_bulk: isBulk })
+    .insert(row)
     .select('id')
     .single();
   if (error) throw error;
@@ -144,7 +247,64 @@ export async function addSku({ productId, skuCode, label, qty, isBulk }) {
   return data;
 }
 
-/* ───────── Hapus aman (arsip) ───────── */
+export async function updateProductGrade({ productId, newGrade, newCategory }) {
+  const grade = String(newGrade ?? '').trim().toUpperCase();
+  if (!grade) throw new Error('Grade baru wajib dipilih.');
+
+  const { data: prod, error: eProd } = await supabase
+    .from('products')
+    .select('id, name, grade, category')
+    .eq('id', productId)
+    .single();
+  if (eProd) throw eProd;
+
+  const oldGrade = String(prod.grade ?? '').toUpperCase();
+  if (oldGrade === grade && (newCategory === undefined || newCategory === prod.category)) {
+    return { renamed: [], oldGrade, newGrade: grade };
+  }
+
+  const { data: skus, error: eSkus } = await supabase
+    .from('skus')
+    .select('id, sku_code')
+    .eq('product_id', productId);
+  if (eSkus) throw eSkus;
+
+  const plan = [];
+  for (const s of (skus ?? [])) {
+    if (s.sku_code.startsWith(`${oldGrade}-`)) {
+      const target = `${grade}-${s.sku_code.slice(oldGrade.length + 1)}`;
+      if (target !== s.sku_code) {
+        const { data: clash, error: eClash } = await supabase
+          .from('skus')
+          .select('id')
+          .eq('sku_code', target)
+          .neq('id', s.id)
+          .maybeSingle();
+        if (eClash) throw eClash;
+        if (clash) {
+          throw new Error(`Kode "${target}" sudah dipakai SKU lain (cek juga Arsip). Perubahan dibatalkan.`);
+        }
+        plan.push({ id: s.id, from: s.sku_code, to: target });
+      }
+    }
+  }
+
+  const updProd = { grade };
+  if (newCategory !== undefined && newCategory.trim()) {
+    updProd.category = newCategory.trim();
+  }
+  const { error: eUpdProd } = await supabase.from('products').update(updProd).eq('id', productId);
+  if (eUpdProd) throw eUpdProd;
+
+  for (const p of plan) {
+    const { error: eRen } = await supabase.from('skus').update({ sku_code: p.to }).eq('id', p.id);
+    if (eRen) throw eRen;
+  }
+
+  return { renamed: plan, oldGrade, newGrade: grade };
+}
+
+/* ───────── Arsip ───────── */
 
 export async function setProductActive(productId, active) {
   const { error } = await supabase.from('products').update({ is_active: active }).eq('id', productId);
@@ -163,11 +323,10 @@ export async function fetchArchived() {
   ]);
   if (p.error) throw p.error;
   if (s.error) throw s.error;
-  // SKU di bawah produk yang diarsipkan ikut kembali saat produknya dipulihkan
   return { products: p.data, skus: s.data.filter(x => x.products?.is_active) };
 }
 
-/* ───────── Laporan ───────── */
+/* ───────── Snapshot & Laporan ───────── */
 
 export async function saveSnapshot(dateStr, rows) {
   const { error } = await supabase.from('stock_snapshots').upsert(
@@ -195,14 +354,24 @@ export async function fetchSnapshot(dateStr) {
   return data.data;
 }
 
-// Semua pergerakan KELUAR dalam rentang waktu (dipaginasi, batas server 1000 baris/permintaan)
+export async function fetchSnapshotsRange(fromDate, toDate) {
+  const { data, error } = await supabase
+    .from('stock_snapshots')
+    .select('snapshot_date, data')
+    .gte('snapshot_date', fromDate)
+    .lte('snapshot_date', toDate)
+    .order('snapshot_date', { ascending: true });
+  if (error) throw error;
+  return data;
+}
+
 export async function fetchSalesMovements(fromISO, toISO) {
   const PAGE = 1000;
   const all = [];
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await supabase
       .from('stock_movements')
-      .select('id, qty, note, created_at, skus(sku_code, products(name, kind))')
+      .select('id, qty, note, created_at, skus(sku_code, bulk_kg, is_bulk, products(name, kind))')
       .eq('type', 'out')
       .gte('created_at', fromISO)
       .lt('created_at', toISO)
@@ -218,48 +387,64 @@ export async function fetchSalesMovements(fromISO, toISO) {
 
 /* ───────── Bulk: berat wadah & pecah ke retail ───────── */
 
-// Ubah SKU bulk menjadi berbobot: IND-NA-BULK → IND-NA-BULK35KG (+label). Kode bulk lama = satuan tak jelas,
-// jadi stoknya di-reset ke 0 (angka lama tetap ada di Riwayat) kecuali keepQty.
 export async function setBulkWeight({ skuId, kg, keepQty }) {
-  const w = Math.round(Number(kg));
-  if (!(w > 0)) throw new Error('Berat wadah harus angka bulat > 0 (kg).');
-  const { data: sku, error } = await supabase.from('skus').select('id, sku_code, qty').eq('id', skuId).single();
+  const w = round3(Number(kg));
+  if (!(w > 0)) throw new Error('Berat wadah harus angka > 0 (kg).');
+  const { data: sku, error } = await supabase
+    .from('skus')
+    .select('id, sku_code, qty, bulk_kg, is_bulk')
+    .eq('id', skuId)
+    .single();
   if (error) throw error;
-  const m = sku.sku_code.match(/^(.*-)BULK(\d+KG)?$/);
-  if (!m) throw new Error('Ini bukan SKU bulk.');
-  const legacy = !m[2];
-  const newCode = `${m[1]}BULK${w}KG`;
 
-  if (newCode !== sku.sku_code) {
-    const { data: clash, error: e1 } = await supabase.from('skus').select('id').eq('sku_code', newCode).maybeSingle();
+  const hadWeight = bulkWeight(sku) !== null;
+  const m = sku.sku_code.match(/^(.*-)BULK(\d+(?:P\d+)?KG)?$/);
+  if (!m && !sku.is_bulk) throw new Error('Ini bukan SKU bulk.');
+
+  let targetCode = sku.sku_code;
+  if (m && m[2]) {
+    const cleanCode = `${m[1]}BULK`;
+    const { data: clash, error: e1 } = await supabase
+      .from('skus')
+      .select('id')
+      .eq('sku_code', cleanCode)
+      .neq('id', skuId)
+      .maybeSingle();
     if (e1) throw e1;
-    if (clash) throw new Error(`Kode ${newCode} sudah dipakai SKU lain (cek juga Arsip).`);
+    if (!clash) targetCode = cleanCode;
   }
-  const { error: e2 } = await supabase.from('skus')
-    .update({ sku_code: newCode, label: `Bulk ${w} Kg`, is_bulk: true }).eq('id', skuId);
+
+  const { error: e2 } = await supabase
+    .from('skus')
+    .update({
+      sku_code: targetCode,
+      label: `Bulk ${w} Kg`,
+      bulk_kg: w,
+      is_bulk: true,
+    })
+    .eq('id', skuId);
   if (e2) throw e2;
 
-  if (legacy && !keepQty && Number(sku.qty) !== 0) {
+  if (!hadWeight && !keepQty && Number(sku.qty) !== 0) {
     await adjustQty({
       skuId, newQty: 0,
-      note: `Migrasi bulk: satuan jadi JUMLAH WADAH (${w} kg/wadah). Stok lama ${round3(Number(sku.qty))} harus dihitung ulang.`,
+      note: `Migrasi bulk: satuan jadi JUMLAH WADAH (${w} kg/wadah). Stok lama ${round3(Number(sku.qty))} perlu dihitung ulang.`,
     });
   }
-  return newCode;
+  return targetCode;
 }
 
-// Pecah N wadah bulk → beberapa SKU retail. Kg hasil tidak boleh melebihi isi wadah.
-export async function splitBulk({ bulkSkuId, containers, items, note }) {
+export async function splitBulk({ bulkSkuId, items, lossKg, note }) {
   const ids = [bulkSkuId, ...items.map(i => i.skuId)];
   const { data: rows, error } = await supabase
-    .from('skus').select('id, sku_code, qty, product_id, is_active').in('id', ids);
+    .from('skus').select('id, sku_code, qty, open_kg, bulk_kg, is_bulk, product_id, is_active').in('id', ids);
   if (error) throw error;
   const byId = new Map(rows.map(r => [r.id, r]));
   const bulk = byId.get(bulkSkuId);
   if (!bulk || !bulk.is_active) throw new Error('SKU bulk tidak ditemukan / sudah diarsipkan.');
 
   const plan = planBulkSplit({
-    bulk, containers,
+    bulk, lossKg,
     items: items.map(i => {
       const r = byId.get(i.skuId);
       if (!r || !r.is_active) throw new Error('Ada SKU retail yang tidak ditemukan / diarsipkan.');
@@ -267,13 +452,49 @@ export async function splitBulk({ bulkSkuId, containers, items, note }) {
     }),
   });
 
-  const parts = plan.lines.map(l => `${l.qty}\u00d7${l.sku_code}`).join(', ');
-  await recordMovement({
-    skuId: bulkSkuId, qty: plan.containers, type: 'out',
-    note: `Transfer ke retail: pecah ${plan.containers} wadah ${bulk.sku_code} \u2192 ${parts} (sisa/susut ${plan.loss} kg)${note ? ' \u00b7 ' + note : ''}`,
+  const { data: upd, error: e1 } = await supabase.from('skus')
+    .update({ qty: plan.newSealed, open_kg: plan.newOpenKg })
+    .eq('id', bulkSkuId).eq('qty', Number(bulk.qty)).eq('open_kg', Number(bulk.open_kg ?? 0))
+    .select('id');
+  if (e1) throw e1;
+  if (!upd || upd.length === 0) {
+    throw new Error('Stok bulk baru saja berubah (mungkin diedit orang lain). Data dimuat ulang, silakan coba lagi.');
+  }
+
+  const parts = plan.lines.map(l => `${l.qty}x${l.sku_code}`).join(', ');
+  await writeLog({
+    skuId: bulkSkuId, qty: plan.openedContainers, type: 'out',
+    note: `Transfer ke retail: ${plan.consumedKg} kg dari ${bulk.sku_code} -> ${parts}` +
+          (plan.lossKg ? ` (susut ${plan.lossKg} kg)` : '') +
+          `; wadah dibuka ${plan.openedContainers}; sisa terbuka ${plan.openBeforeKg} -> ${plan.newOpenKg} kg` +
+          (note ? ' | ' + note : ''),
+    before: Number(bulk.qty), after: plan.newSealed,
   });
+
   for (const l of plan.lines) {
-    await recordMovement({ skuId: l.skuId, qty: l.qty, type: 'in', note: `Transfer dari bulk: ${bulk.sku_code}` });
+    try {
+      await recordMovement({ skuId: l.skuId, qty: l.qty, type: 'in', note: `Transfer dari bulk: ${bulk.sku_code}` });
+    } catch (e) {
+      throw new Error(`Bulk sudah terpotong tapi gagal menambah ${l.sku_code}: ${e.message}. Tambahkan manual lewat Restock.`);
+    }
   }
   return plan;
+}
+
+export async function setOpenKg({ skuId, kg }) {
+  const target = round3(Number(kg));
+  if (!(target >= 0)) throw new Error('Sisa terbuka harus angka kg >= 0.');
+  const { data, error } = await supabase.from('skus').select('qty, open_kg').eq('id', skuId).single();
+  if (error) throw error;
+  const before = round3(Number(data.open_kg ?? 0));
+  if (before === target) return before;
+  const { data: upd, error: e1 } = await supabase.from('skus')
+    .update({ open_kg: target }).eq('id', skuId).eq('open_kg', Number(data.open_kg ?? 0)).select('id');
+  if (e1) throw e1;
+  if (!upd || upd.length === 0) throw new Error('Data baru saja berubah, silakan coba lagi.');
+  await writeLog({
+    skuId, qty: 0, type: 'adjust', note: `Koreksi sisa terbuka: ${before} -> ${target} kg`,
+    before: Number(data.qty), after: Number(data.qty),
+  });
+  return target;
 }
